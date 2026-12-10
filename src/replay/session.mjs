@@ -7,7 +7,9 @@ export const MAX_FRAMES = 24000;
 export const MAX_THREADS = 4096;
 export const MAX_DIAGNOSTICS = 4096;
 
-class Session {
+export const SESSION_SNAPSHOT_FORMAT = 'venue-session/1';
+
+export class Session {
   #addresses;
   #threads = new Map();
   #active = new Set();
@@ -17,9 +19,54 @@ class Session {
   #lastTick = 0n;
   #lossSeen = false;
   #lost = 0;
+  #finalized = false;
 
   constructor(images) {
     this.#addresses = new ProcessMappings(images);
+  }
+
+  snapshot() {
+    return {
+      format: SESSION_SNAPSHOT_FORMAT,
+      finalized: this.#finalized,
+      lastTick: this.#lastTick.toString(),
+      lossSeen: this.#lossSeen,
+      lost: this.#lost,
+      discardedDiagnostics: this.#discardedDiagnostics,
+      diagnostics: this.#diagnostics.slice(),
+      frames: this.#frames.slice(),
+      addresses: this.#addresses.snapshot(),
+      threads: [...this.#threads.entries()].map(([key, context]) => ({
+        key,
+        frameId: context.frameId.toString(),
+        stack: context.stack.snapshot(),
+        frame: context.frame ? context.frame.snapshot() : null
+      }))
+    };
+  }
+
+  static restore(snapshot, images) {
+    expect(snapshot?.format === SESSION_SNAPSHOT_FORMAT, 'CHECKPOINT_STATE',
+      'unsupported replay snapshot');
+    const session = new Session(images);
+    session.#addresses = ProcessMappings.restore(snapshot.addresses, images);
+    session.#lastTick = BigInt(snapshot.lastTick ?? '0');
+    session.#lossSeen = snapshot.lossSeen === true;
+    session.#lost = Number(snapshot.lost ?? 0);
+    session.#discardedDiagnostics = Number(snapshot.discardedDiagnostics ?? 0);
+    session.#diagnostics = Array.isArray(snapshot.diagnostics) ? snapshot.diagnostics.slice() : [];
+    session.#frames = Array.isArray(snapshot.frames) ? snapshot.frames.slice() : [];
+    session.#finalized = snapshot.finalized === true;
+    session.#threads = new Map();
+    session.#active = new Set();
+    for (const row of snapshot.threads ?? []) {
+      const stack = ThreadStack.restore(row.stack);
+      const frame = row.frame ? Frame.restore(row.frame) : null;
+      const context = { stack, frame, frameId: BigInt(row.frameId) };
+      session.#threads.set(row.key, context);
+      if (frame !== null) session.#active.add(context);
+    }
+    return session;
   }
 
   #diagnostic(entry) {
@@ -148,7 +195,29 @@ class Session {
     }
   }
 
+  #result(capture) {
+    return {
+      quality: {
+        declaredRecords: capture.declared,
+        availableRecords: capture.available,
+        missingSequences: this.#lost,
+        partialBytes: capture.tail,
+        diagnosticsOmitted: this.#discardedDiagnostics
+      },
+      counts: countFrames(this.#frames),
+      frames: this.#frames,
+      diagnostics: this.#diagnostics
+    };
+  }
+
   finalize(capture) {
+    // A terminal checkpoint can be reopened and replayed over an empty suffix.
+    // Rebuild the same evidence without appending the truncation diagnostic or
+    // closing frames a second time.
+    if (this.#finalized) {
+      this.#frames.sort((a, b) => a.startSequence - b.startSequence);
+      return this.#result(capture);
+    }
     if (capture.truncated) {
       this.#diagnostic({
         code: 'capture-truncated',
@@ -164,18 +233,8 @@ class Session {
       this.#close(context, capture.truncated ? 'truncated' : 'open-at-eof');
     }
     this.#frames.sort((a, b) => a.startSequence - b.startSequence);
-    return {
-      quality: {
-        declaredRecords: capture.declared,
-        availableRecords: capture.available,
-        missingSequences: this.#lost,
-        partialBytes: capture.tail,
-        diagnosticsOmitted: this.#discardedDiagnostics
-      },
-      counts: countFrames(this.#frames),
-      frames: this.#frames,
-      diagnostics: this.#diagnostics
-    };
+    this.#finalized = true;
+    return this.#result(capture);
   }
 }
 

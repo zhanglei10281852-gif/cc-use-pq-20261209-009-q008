@@ -33,15 +33,12 @@ function readImage(row, label) {
   };
 }
 
-export function loadManifest(bytes, captureBytes, run) {
-  const raw = parseJson(bytes, 'manifest');
-  fields(raw, manifestFields, 'manifest');
+export function readManifestDocument(bytes, label = 'manifest') {
+  const raw = parseJson(bytes, label);
+  fields(raw, manifestFields, label);
   expect(raw.format === 'venue-manifest/1', 'INVALID_SCHEMA', 'unknown manifest format');
-  expect(decimal(raw.run, 'manifest run', 1n) === run,
-    'RUN_MISMATCH', 'manifest and capture run identifiers differ');
+  const run = decimal(raw.run, 'manifest run', 1n);
   const captureSha256 = digest(raw.captureSha256, 'capture hash');
-  expect(sha256(captureBytes) === captureSha256,
-    'CAPTURE_HASH', 'capture bytes differ from the manifest');
   const images = new Map();
   const builds = new Set();
   for (const [index, row] of array(raw.images, 'images', 512).entries()) {
@@ -54,10 +51,20 @@ export function loadManifest(bytes, captureBytes, run) {
   return {
     scenario: text(raw.scenario, 'scenario'),
     profile: text(raw.profile, 'profile'),
+    run,
     captureSha256,
     manifestSha256: sha256(bytes),
     images
   };
+}
+
+export function loadManifest(bytes, captureBytes, run) {
+  const manifest = readManifestDocument(bytes);
+  expect(manifest.run === run,
+    'RUN_MISMATCH', 'manifest and capture run identifiers differ');
+  expect(sha256(captureBytes) === manifest.captureSha256,
+    'CAPTURE_HASH', 'capture bytes differ from the manifest');
+  return manifest;
 }
 
 export function greatestStart(ranges, address) {

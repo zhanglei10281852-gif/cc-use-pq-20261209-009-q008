@@ -8,6 +8,7 @@
   "scripts": {
     "build": "node scripts/check.mjs",
     "test": "node --test tests/*.test.mjs",
-    "acceptance": "node scripts/acceptance.mjs"
+    "acceptance": "node scripts/acceptance.mjs",
+    "memory": "node scripts/memory-check.mjs"
   }
 }

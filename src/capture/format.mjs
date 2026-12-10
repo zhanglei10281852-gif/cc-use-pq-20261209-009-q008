@@ -37,7 +37,17 @@ function decodeHeader(bytes) {
   return { run, count };
 }
 
-function decodeEvent(bytes, offset) {
+export { decodeHeader };
+
+// Same physical-extent rule as the upfront buffer check: complete records may
+// not exceed the declared count, and a capture whose complete records exactly
+// fill the declaration may not carry a partial trailing record.
+export function assertCaptureExtent(declared, available, tail) {
+  expect(available <= declared && (available < declared || tail === 0),
+    'TRACE_LENGTH', 'capture has bytes beyond its declaration');
+}
+
+function decodeEventAt(bytes, offset) {
   const sequence = bytes.readUInt32LE(offset + 4);
   const kind = Kind.get(bytes[offset]);
   const tick = bytes.readBigUInt64LE(offset + 8);
@@ -78,6 +88,45 @@ function decodeEvent(bytes, offset) {
   return { kind, sequence, tick, pid, thread, a, b, c };
 }
 
+export { decodeEventAt };
+export { decodeEventAt as decodeEvent };
+
+// Tracks strictly increasing sequences and monotone clocks while synthesizing
+// the same loss markers for a buffer scan and a streaming block scan.
+export class SequenceTracker {
+  #previousSequence;
+  #previousTick;
+
+  constructor({ sequence = 0, tick = 0n } = {}) {
+    this.#previousSequence = sequence;
+    this.#previousTick = tick;
+  }
+
+  observe(event) {
+    invalid(event.sequence > this.#previousSequence, event.sequence, 'sequence is not increasing');
+    invalid(event.tick >= this.#previousTick, event.sequence, 'monotonic clock regressed');
+    const missing = event.sequence - this.#previousSequence - 1;
+    const loss = missing > 0 ? {
+      kind: 'loss',
+      first: this.#previousSequence + 1,
+      last: event.sequence - 1,
+      from: this.#previousSequence === 0 ? event.tick : this.#previousTick,
+      until: event.tick
+    } : null;
+    this.#previousSequence = event.sequence;
+    this.#previousTick = event.tick;
+    return loss;
+  }
+
+  get lastSequence() {
+    return this.#previousSequence;
+  }
+
+  get lastTick() {
+    return this.#previousTick;
+  }
+}
+
 export function openCapture(bytes) {
   expect(Buffer.isBuffer(bytes), 'TRACE_HEADER', 'expected a binary capture buffer');
   expect(bytes.length <= MAX_TRACE_BYTES, 'TRACE_LIMIT', 'capture exceeds byte limit');
@@ -94,25 +143,12 @@ export function openCapture(bytes) {
     tail,
     truncated: available < count,
     *records() {
-      let previousSequence = 0;
-      let previousTick = 0n;
+      const tracker = new SequenceTracker();
       for (let index = 0; index < available; index++) {
-        const event = decodeEvent(bytes, HEADER_BYTES + EVENT_BYTES * index);
-        invalid(event.sequence > previousSequence, event.sequence, 'sequence is not increasing');
-        invalid(event.tick >= previousTick, event.sequence, 'monotonic clock regressed');
-        const missing = event.sequence - previousSequence - 1;
-        if (missing > 0) {
-          yield {
-            kind: 'loss',
-            first: previousSequence + 1,
-            last: event.sequence - 1,
-            from: previousSequence === 0 ? event.tick : previousTick,
-            until: event.tick
-          };
-        }
+        const event = decodeEventAt(bytes, HEADER_BYTES + EVENT_BYTES * index);
+        const loss = tracker.observe(event);
+        if (loss !== null) yield loss;
         yield event;
-        previousSequence = event.sequence;
-        previousTick = event.tick;
       }
     }
   };

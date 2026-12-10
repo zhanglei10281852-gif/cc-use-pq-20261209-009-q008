@@ -1,8 +1,9 @@
-import { openCapture, MAX_EVENTS } from '../capture/format.mjs';
-import { loadManifest } from '../address/catalog.mjs';
+import { openCapture, MAX_EVENTS, assertCaptureExtent } from '../capture/format.mjs';
+import { readCaptureStream } from '../capture/stream.mjs';
+import { loadManifest, readManifestDocument } from '../address/catalog.mjs';
 import { ProcessMappings } from '../address/mappings.mjs';
 import {
-  MAX_MANIFEST_BYTES, MAX_TRACE_BYTES, decimal, expect, integer, readBounded
+  MAX_MANIFEST_BYTES, decimal, expect, integer, readBounded
 } from '../contracts.mjs';
 
 const MAX_PAGE = 500;
@@ -140,10 +141,57 @@ export function pageTimeline(captureBytes, manifestBytes, options = {}) {
   };
 }
 
+export async function pageTimelineFile(capturePath, manifestBytes, options = {}) {
+  const manifest = readManifestDocument(manifestBytes);
+  const selection = pageOptions(options);
+  const addresses = new ProcessMappings(manifest.images);
+  const records = [];
+  let lastSelected = null;
+  let hasMore = false;
+  let run = manifest.run.toString();
+  let declared = 0;
+  let available = 0;
+  let tail = 0;
+  for await (const item of readCaptureStream(capturePath)) {
+    if (item.kind === 'header') {
+      expect(item.run === manifest.run, 'RUN_MISMATCH',
+        'manifest and capture run identifiers differ');
+      run = item.run.toString();
+      declared = item.declared;
+      continue;
+    }
+    if (item.kind === 'end') {
+      available = item.available;
+      tail = item.tail;
+      continue;
+    }
+    if (item.kind === 'block-end') continue;
+    const event = item.kind === 'record' ? item.event : item;
+    const issue = applyAddressChange(event, addresses);
+    if (!matches(event, selection)) continue;
+    if (records.length === selection.limit) {
+      hasMore = true;
+      // Continue validating the entire input even after the page is full.
+      continue;
+    }
+    const row = recordRow(event, addresses, manifest.images);
+    if (issue !== null) row.diagnostic = issue.code;
+    records.push(row);
+    lastSelected = sequenceOf(event);
+  }
+  assertCaptureExtent(declared, available, tail);
+  return {
+    run,
+    captureSha256: manifest.captureSha256,
+    availableRecords: available,
+    declaredRecords: declared,
+    maximumInputRecords: MAX_EVENTS,
+    records,
+    nextAfter: hasMore ? lastSelected : null
+  };
+}
+
 export async function timelineFiles(capturePath, manifestPath, options) {
-  const [captureBytes, manifestBytes] = await Promise.all([
-    readBounded(capturePath, MAX_TRACE_BYTES),
-    readBounded(manifestPath, MAX_MANIFEST_BYTES)
-  ]);
-  return pageTimeline(captureBytes, manifestBytes, options);
+  const manifestBytes = await readBounded(manifestPath, MAX_MANIFEST_BYTES);
+  return pageTimelineFile(capturePath, manifestBytes, options);
 }

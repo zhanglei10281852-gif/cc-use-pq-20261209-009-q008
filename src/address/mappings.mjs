@@ -59,6 +59,38 @@ export class ProcessMappings {
     this.#processes.clear();
   }
 
+  snapshot() {
+    return {
+      processes: [...this.#processes.entries()].map(([pid, ranges]) => [
+        pid,
+        ranges.map(range => ({
+          start: range.start.toString(),
+          end: range.end.toString(),
+          imageId: range.image.id,
+          sequence: range.sequence
+        }))
+      ])
+    };
+  }
+
+  static restore(snapshot, catalog) {
+    const mappings = new ProcessMappings(catalog);
+    for (const [pid, ranges] of snapshot.processes ?? []) {
+      mappings.#processes.set(Number(pid), ranges.map(row => {
+        const image = catalog.get(row.imageId);
+        expect(image !== undefined, 'CHECKPOINT_STATE',
+          'checkpoint mapping references unknown image ' + row.imageId);
+        return {
+          start: BigInt(row.start),
+          end: BigInt(row.end),
+          image,
+          sequence: row.sequence
+        };
+      }));
+    }
+    return mappings;
+  }
+
   resolve(pid, pc) {
     const ranges = this.#processes.get(pid) ?? [];
     const index = greatestStart(ranges, pc);

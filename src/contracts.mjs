@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { TextDecoder } from 'node:util';
 
-export const MAX_TRACE_BYTES = 32 * 1024 * 1024;
+export const MAX_TRACE_BYTES = 80 * 1024 * 1024;
 export const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 export const MAX_REPORT_BYTES = 64 * 1024 * 1024;
 export const U64_MAX = (1n << 64n) - 1n;

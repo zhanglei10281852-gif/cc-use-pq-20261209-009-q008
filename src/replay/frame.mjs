@@ -83,6 +83,60 @@ export class Frame {
       verdict
     };
   }
+
+  // Serializes the live accumulator so an open frame can cross a recovery
+  // boundary and resume with exactly the same time accounting.
+  snapshot() {
+    return {
+      pid: this.pid,
+      thread: this.thread,
+      id: this.id,
+      start: this.start.toString(),
+      budget: this.budget.toString(),
+      sequence: this.sequence,
+      tick: this.#tick.toString(),
+      idle: this.#idle.toString(),
+      unknown: [...this.#unknown.entries()].map(([reason, ns]) => [reason, ns.toString()]),
+      symbols: [...this.#symbols.values()].map(symbol => ({
+        key: symbol.key,
+        buildId: symbol.buildId,
+        image: symbol.image,
+        name: symbol.name,
+        offset: symbol.offset,
+        ns: symbol.ns.toString()
+      })),
+      locations: [...this.#locations.entries()].map(([key, sequences]) => [key, [...sequences]])
+    };
+  }
+
+  static restore(data) {
+    const frame = new Frame({
+      pid: data.pid,
+      thread: data.thread,
+      a: BigInt(data.id),
+      tick: BigInt(data.start),
+      b: BigInt(data.budget),
+      sequence: data.sequence
+    });
+    frame.#tick = BigInt(data.tick);
+    frame.#idle = BigInt(data.idle);
+    frame.#unknown = new Map((data.unknown ?? []).map(([reason, ns]) => [reason, BigInt(ns)]));
+    frame.#symbols = new Map((data.symbols ?? []).map(symbol => [
+      symbol.key,
+      {
+        key: symbol.key,
+        buildId: symbol.buildId,
+        image: symbol.image,
+        name: symbol.name,
+        offset: symbol.offset,
+        ns: BigInt(symbol.ns)
+      }
+    ]));
+    frame.#locations = new Map((data.locations ?? []).map(([key, sequences]) => [
+      key, new Set(sequences)
+    ]));
+    return frame;
+  }
 }
 
 export function countFrames(frames) {

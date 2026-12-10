@@ -44,4 +44,23 @@ export class ThreadStack {
     this.#entries.length = 0;
     this.#confidence = true;
   }
+
+  snapshot() {
+    return {
+      confidence: this.#confidence,
+      entries: this.#entries.map(entry => ({
+        address: entry.address.toString(16),
+        resolution: entry.resolution
+      }))
+    };
+  }
+
+  static restore(snapshot) {
+    const stack = new ThreadStack(snapshot.confidence === true);
+    stack.#entries = (snapshot.entries ?? []).map(entry => ({
+      address: BigInt('0x' + entry.address),
+      resolution: entry.resolution
+    }));
+    return stack;
+  }
 }

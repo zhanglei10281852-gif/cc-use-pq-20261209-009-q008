@@ -21,6 +21,24 @@ node bin/venue-trace.mjs --help
 
 用 `timeline` 按记录顺序分页检查原始轨迹，函数地址以事件当时的映射解析。按线程筛选时仍可看到相应进程的映射和全局丢失。用 `verify` 将报告与原始轨迹及清单一起重放核验。用 `explain` 指定帧时，可以回查真实开闭边界和支撑归因的装载记录。报告用 SHA-256 保护可重放内容的完整性，记录器与符号清单由运营方验证来源。
 
+## 长轨迹与断点续查
+
+文件路径上的所有读取（`analyze`、`verify`、`explain`、`timeline` 以及续查）都按固定 48 字节记录块流式进行，单次只保留一个小块和当前回放状态，支持 64–80 MiB 的单个捕获；64 MiB 以上、不超过 80 MiB 的捕获在不超过 4 个活跃线程、调用深度不高于 64 时，分析与一次恢复的 Node 进程峰值常驻内存均低于 128 MiB。
+
+`analyze CAPTURE MANIFEST` 默认即流式完整分析，行为与把整个捕获读入内存完全一致。需要跨进程中断时，用 `--state DIR`（或 `--state CHECKPOINT.JSON`）开启可续查调查：
+
+```sh
+node bin/venue-trace.mjs investigate CAPTURE MANIFEST --state ./invest/state --out report.json
+node bin/venue-trace.mjs resume ./invest/state --out report.json
+node bin/venue-trace.mjs state ./invest/state
+```
+
+`analyze ... --state DIR` 与 `investigate` 等价；`resume` 的位置参数也可以直接是 `investigation.json`，并可在其后显式补 `CAPTURE MANIFEST`（缺省使用检查点记录的路径）。`continue`、`recover` 是 `resume` 的别名，`checkpoint`、`investigation` 是 `state` 的别名；`analyze` 还接受 `--resume STATE`。
+
+检查点是在完整 48 字节记录边界上原子替换的全量回放快照（已完结帧的证据行、各线程调用栈与开放帧的计时累加器、进程映射、诊断与质量计数），并记录恢复点之前原件字节的 SHA-256、整文件 SHA-256 与清单身份。恢复时先复核前缀摘要与清单哈希，再从边界之后继续；此前已确认的帧随快照恢复，不会重复计入。跨越恢复边界的开放帧（包括边界期间发生映像卸载与同基址地址重用）最终得到与一次完整读取逐字节一致的报告（报告 SHA-256 相同）。
+
+正常的序号缺号由序号跟踪器合成为 `capture-gap`；文件尾部不足 48 字节的半条记录只计入 `partialBytes` 截断诊断，永远不会成为检查点边界。若恢复点之前的原件字节被替换或篡改、清单身份不一致或文件短于恢复点，续查以 `INVESTIGATION_TAMPER` / `INVESTIGATION_CONFLICT` 拒绝接续，且不覆盖旧检查点与已验明数据。恢复完成后产物仍是普通 `venue-bundle/1` 报告，`verify` 与 `explain` 照常回查重放。`scripts/memory-check.mjs` 会生成本地 72 MiB 量级、4 线程、深度 32 的捕获，实测完整分析与一次恢复的峰值 RSS、报告一致性及 `verify`/`explain`。
+
 ## 轨迹格式
 
 二进制整数均为无符号小端序。32 字节头依次为 ASCII `VTR1`、uint16 版本（1）、uint16 头长度（32）、uint64 正整数运行 ID、uint32 声明的物理记录数、12 个保留零字节。截断前的完整记录可以读出，超出声明的内容和不合法的完整记录会报错。
